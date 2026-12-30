@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import os
+import re
 import shutil
 import uuid
 from urllib.parse import urlparse
@@ -55,6 +56,12 @@ router = APIRouter()
 
 # 下载任务状态管理
 download_tasks = {}  # {task_id: {"total": 总数, "completed": 已完成数, "status": "pending|downloading|paused|stopped|completed|failed", "current_song": "当前歌曲名", "process": 进程对象}}
+
+
+def _safe_song_filename(title, fallback="song"):
+    """清理歌名中不能用作文件名的字符。"""
+    name = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", str(title or "")).strip(" .")
+    return name or fallback
 
 
 async def monitor_download_progress(task_id: str, dirname: str):
@@ -303,35 +310,59 @@ async def downloadplaylist(data: DownloadPlayList, Verifcation=Depends(verificat
             "created_at": asyncio.get_event_loop().time(),
         }
 
-        bili_fav_list = await check_bili_fav_list(data.url)
-        download_proc_list = []
+        bili_fav_list = {}
+        try:
+            bili_fav_list = await check_bili_fav_list(data.url)
+        except Exception as e:
+            log.warning(f"check_bili_fav_list failed, fallback to yt-dlp: {e}")
+
         if bili_fav_list:
             total_songs = len(bili_fav_list)
             download_tasks[task_id]["total"] = total_songs
             download_tasks[task_id]["status"] = "downloading"
 
-            for idx, (bvid, title) in enumerate(bili_fav_list.items(), 1):
-                bvurl = f"https://www.bilibili.com/video/{bvid}"
+            success_count = 0
+            failed_titles = []
+            for idx, (bvid_or_url, title) in enumerate(bili_fav_list.items(), 1):
+                if bvid_or_url.startswith(("http://", "https://")):
+                    bvurl = bvid_or_url
+                else:
+                    bvurl = f"https://www.bilibili.com/video/{bvid_or_url}"
+                safe_title = _safe_song_filename(title, f"song_{idx}")
                 download_tasks[task_id]["current_song"] = (
                     f"{title} ({idx}/{total_songs})"
                 )
-                download_proc_list[title] = await download_one_music(
-                    config, bvurl, os.path.join(data.dirname, title)
-                )
-
-            for title, download_proc_sigle in download_proc_list.items():
-                exit_code = await download_proc_sigle.wait()
-                log.info(f"Download completed {title} with exit code {exit_code}")
-                download_tasks[task_id]["completed"] += 1
+                try:
+                    download_proc = await download_one_music(
+                        config, bvurl, os.path.join(data.dirname, safe_title)
+                    )
+                    exit_code = await download_proc.wait()
+                    log.info(f"Download completed {title} with exit code {exit_code}")
+                    if exit_code == 0:
+                        success_count += 1
+                    else:
+                        failed_titles.append(str(title))
+                except Exception as e:
+                    log.exception(f"Download failed {title}: {e}")
+                    failed_titles.append(str(title))
+                download_tasks[task_id]["completed"] = idx
 
             dir_path = safe_join_path(config.download_path, data.dirname)
             log.debug(f"Download dir_path: {dir_path}")
-            # 可能只是部分失败，都需要整理下载目录
-            remove_common_prefix(dir_path)
-            chmoddir(dir_path)
+            # 可能只是部分失败，都需要整理下载目录权限
+            if os.path.isdir(dir_path):
+                chmoddir(dir_path)
 
-            download_tasks[task_id]["status"] = "completed"
-            download_tasks[task_id]["current_song"] = ""
+            if success_count > 0:
+                download_tasks[task_id]["status"] = "completed"
+                download_tasks[task_id]["current_song"] = (
+                    f"部分下载失败: {', '.join(failed_titles[:5])}"
+                    if failed_titles
+                    else ""
+                )
+            else:
+                download_tasks[task_id]["status"] = "failed"
+                download_tasks[task_id]["current_song"] = "下载失败"
             return {"ret": "OK", "task_id": task_id}
         else:
             download_tasks[task_id]["status"] = "downloading"

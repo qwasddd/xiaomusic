@@ -29,6 +29,11 @@ from xiaomusic.const import (
 )
 from xiaomusic.events import DEVICE_CONFIG_CHANGED
 from xiaomusic.utils.file_utils import chmodfile
+from xiaomusic.utils.network_utils import (
+    ensure_bili_cookie_args,
+    resolve_search_target,
+    yt_dlp_command,
+)
 from xiaomusic.utils.text_utils import (
     custom_sort_key,
     list2str,
@@ -286,7 +291,11 @@ class XiaoMusicDevice:
             return False
 
         # 下载歌曲
-        await self.download(search_key, name)
+        ok = await self.download(search_key, name)
+        if not ok:
+            self.log.error(f"下载歌曲失败 name:{name} search_key:{search_key}")
+            await self.do_tts(f"下载歌曲{name}失败")
+            return False
         # 把文件插入到播放列表里
         await self.add_download_music(name)
         return True
@@ -739,48 +748,85 @@ class XiaoMusicDevice:
         return True
 
     async def download(self, search_key, name):
-        """下载歌曲"""
-        if self._download_proc:
-            try:
-                self._download_proc.kill()
-            except ProcessLookupError:
-                pass
-
-        sbp_args = (
-            "yt-dlp",
-            f"{self.config.search_prefix}{search_key}",
-            "-x",
-            "--audio-format",
-            "mp3",
-            "--audio-quality",
-            "0",
-            "--paths",
-            self.config.download_path,
-            "-o",
-            f"{name}.mp3",
-            "--ffmpeg-location",
-            f"{self.ffmpeg_location}",
-            "--no-playlist",
-        )
-
-        if self.config.proxy:
-            sbp_args += ("--proxy", f"{self.config.proxy}")
-
-        if self.config.enable_yt_dlp_cookies:
-            sbp_args += ("--cookies", f"{self.config.yt_dlp_cookies_path}")
-
-        if self.config.loudnorm:
-            sbp_args += ("--postprocessor-args", f"-af {self.config.loudnorm}")
-
-        cmd = " ".join(sbp_args)
-        self.log.info(f"download cmd: {cmd}")
-        self._download_proc = await asyncio.create_subprocess_exec(*sbp_args)
-        await self.do_tts(f"正在下载歌曲{search_key}")
-        self.log.info(f"正在下载中 {search_key} {name}")
-        await self._download_proc.wait()
-        # 下载完成后，修改文件权限
+        """下载歌曲，成功返回 True，失败返回 False"""
         file_path = os.path.join(self.config.download_path, f"{name}.mp3")
-        chmodfile(file_path)
+
+        for attempt in range(1, 3):
+            if self._download_proc:
+                try:
+                    self._download_proc.kill()
+                except ProcessLookupError:
+                    pass
+                self._download_proc = None
+
+            target = await resolve_search_target(self.config, search_key)
+
+            sbp_args = [
+                *yt_dlp_command(),
+                target,
+                "-x",
+                "--audio-format",
+                "mp3",
+                "--audio-quality",
+                "0",
+                "--paths",
+                self.config.download_path,
+                "-o",
+                f"{name}.%(ext)s",
+                "--ffmpeg-location",
+                f"{self.ffmpeg_location}",
+                "--no-playlist",
+            ]
+
+            if self.config.proxy:
+                sbp_args += ["--proxy", f"{self.config.proxy}"]
+
+            temp_cookie_file = None
+            if self.config.enable_yt_dlp_cookies:
+                sbp_args += ["--cookies", f"{self.config.yt_dlp_cookies_path}"]
+            elif (
+                "bilisearch" in target
+                or "bilibili.com" in target
+                or "b23.tv" in target
+            ):
+                cookie_args, temp_cookie_file = await ensure_bili_cookie_args(
+                    self.config
+                )
+                sbp_args += cookie_args
+
+            if self.config.loudnorm:
+                sbp_args += ["--postprocessor-args", f"-af {self.config.loudnorm}"]
+
+            cmd = " ".join(sbp_args)
+            self.log.info(f"download cmd: {cmd}")
+            if attempt == 1:
+                await self.do_tts(f"正在下载歌曲{search_key}")
+            self.log.info(f"正在下载中 {search_key} {name} (attempt {attempt})")
+            try:
+                self._download_proc = await asyncio.create_subprocess_exec(*sbp_args)
+                returncode = await self._download_proc.wait()
+            finally:
+                if temp_cookie_file:
+                    try:
+                        os.remove(temp_cookie_file)
+                    except OSError:
+                        pass
+
+            # 下载完成后，修改文件权限
+            if os.path.isfile(file_path) and os.path.getsize(file_path) > 0:
+                if returncode != 0:
+                    self.log.warning(
+                        f"yt-dlp exit code {returncode}, but file exists: {file_path}"
+                    )
+                self.log.info(f"下载完成: {file_path}")
+                chmodfile(file_path)
+                return True
+
+            self.log.error(
+                f"下载失败 returncode:{returncode} search_key:{search_key} name:{name} (attempt {attempt})"
+            )
+
+        return False
 
     async def check_replay(self):
         """检查是否需要继续播放被打断的歌曲"""

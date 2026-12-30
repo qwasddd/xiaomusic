@@ -31,7 +31,7 @@ from xiaomusic.utils.music_utils import (
     save_picture_by_base64,
     set_music_tag_to_file,
 )
-from xiaomusic.utils.network_utils import MusicUrlCache
+from xiaomusic.utils.network_utils import MusicUrlCache, yt_dlp_command
 from xiaomusic.utils.system_utils import try_add_access_control_param
 from xiaomusic.utils.text_utils import custom_sort_key, find_best_match, fuzzyfinder
 
@@ -1244,7 +1244,7 @@ class MusicLibrary:
                 import asyncio
 
                 cmd = [
-                    "yt-dlp",
+                    *yt_dlp_command(),
                     "-f",
                     "ba",
                     "-g",
