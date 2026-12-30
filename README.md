@@ -332,13 +332,10 @@ docker build -t xiaomusic .
 
 更多功能见 [📝 文档汇总](https://github.com/hanxi/xiaomusic/issues/211)
 
-### 🎨 第三方主题
+### 🎨 Web 播放器
 
-- [pure 主题 xiaomusicUI](https://github.com/52fisher/xiaomusicUI)
-- [移动端的播放器主题](https://github.com/52fisher/XMusicPlayer)
-- [Tailwind主题](https://github.com/clarencejh/xiaomusic)
-- [SoundScape主题](https://github.com/jhao0413/SoundScape)
-- [第三方主题](https://github.com/DarrenWen/xiaomusicui)
+仓库内置一套统一播放器（由原 Tailwind 主题整合而来，位于 `xiaomusic/static/player`），访问首页 `/` 即自动进入。
+旧的 default / pure / xplayer / soundSpace / iwebplayer 等主题已移除，旧主题地址会自动重定向到统一播放器；在线音乐搜索保留为独立子页面，可从播放器顶部进入。
 
 ### 📱 配套应用
 

@@ -5,8 +5,9 @@ import os
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
 from starlette.middleware.gzip import GZipMiddleware
 
 from xiaomusic import __version__
@@ -69,6 +70,68 @@ app.add_middleware(
 app.add_middleware(GZipMiddleware, minimum_size=500)
 
 
+# 已下线的旧播放器主题，访问旧入口时重定向到统一播放器
+_LEGACY_THEME_PAGES = {
+    "default": {
+        "index.html": "/static/player/index.html",
+        "setting.html": "/static/player/setting.html",
+        "downloadtool.html": "/static/player/downloadtool.html",
+        "debug.html": "/static/player/debug.html",
+        "m3u.html": "/static/player/m3u.html",
+        "now_playing.html": "/static/player/now_playing.html",
+        "merge/index.html": "/static/player/merge/index.html",
+    },
+}
+_LEGACY_THEMES = (
+    "default",
+    "tailwind",
+    "pure",
+    "xplayer",
+    "soundSpace",
+    "iwebplayer",
+    "weapp",
+)
+_PLAYER_INDEX = "/static/player/index.html"
+
+
+def _register_legacy_theme_redirects() -> None:
+    """在挂载 /static 之前注册旧主题入口的重定向路由。"""
+    if getattr(app.state, "legacy_theme_redirects_registered", False):
+        return
+
+    def make_endpoint(theme: str):
+        async def redirect_legacy(request: Request):
+            rest = request.path_params.get("rest", "")
+            clean = str(rest).strip("/")
+            if theme == "tailwind" and clean:
+                target = f"/static/player/{clean}"
+            else:
+                target = _LEGACY_THEME_PAGES.get(theme, {}).get(clean, _PLAYER_INDEX)
+            return RedirectResponse(url=target, status_code=302)
+
+        return redirect_legacy
+
+    for theme in _LEGACY_THEMES:
+        app.add_route(
+            f"/static/{theme}/{{rest:path}}",
+            make_endpoint(theme),
+            methods=["GET", "HEAD"],
+        )
+        app.add_route(
+            f"/static/{theme}",
+            make_endpoint(theme),
+            methods=["GET", "HEAD"],
+        )
+
+    async def redirect_old_static_index(request: Request):
+        return RedirectResponse(url=_PLAYER_INDEX, status_code=302)
+
+    app.add_route(
+        "/static/index.html", redirect_old_static_index, methods=["GET", "HEAD"]
+    )
+    app.state.legacy_theme_redirects_registered = True
+
+
 def HttpInit(_xiaomusic: "XiaoMusic"):
     """初始化 HTTP 服务器
 
@@ -77,6 +140,9 @@ def HttpInit(_xiaomusic: "XiaoMusic"):
     """
     # 初始化应用状态
     _state.initialize(_xiaomusic)
+
+    # 注册旧播放器主题的重定向（必须早于 /static 挂载）
+    _register_legacy_theme_redirects()
 
     # 挂载静态文件
     folder = os.path.dirname(os.path.dirname(__file__))  # xiaomusic 目录
